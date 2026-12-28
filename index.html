@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Toprak Etap: ralli oyunu</title>
+<meta name="claude:search" content="Arkadan görünüşlü, zamana karşı bir ralli oyunu. Yardımcı pilot notlarına göre virajlarda fren yapıp direksiyon çevirir, kayalardan kaçarsınız. Klavye ve dokunmatik ile oynanır.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{height:100%;margin:0}
+body{background:#22302a;color:#fff;font:600 16px system-ui,sans-serif;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;touch-action:none}
+#w{position:relative;flex:1;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#note{position:absolute;top:44px;left:50%;transform:translateX(-50%);background:#ffd21f;color:#111;padding:6px 16px;font-size:24px;font-weight:900;white-space:nowrap;border:3px solid #111}
+#hud{position:absolute;top:8px;left:12px;right:12px;display:flex;justify-content:space-between;text-shadow:0 1px 3px #000;font-variant-numeric:tabular-nums}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#22302ad9;text-align:center;padding:16px}
+[hidden]{display:none!important}
+h1{margin:0;font-size:40px;font-weight:900;font-style:italic}
+p{margin:0;max-width:30em;font-weight:400}
+button{font:inherit;border:0;border-radius:6px;background:#ffd21f;color:#111;padding:14px 26px;touch-action:none}
+#pad{display:flex;gap:8px;padding:8px}
+#pad button{flex:1;height:68px;font-size:22px;background:#e8e4d8}
+#pad button.on{background:#ffd21f}
+</style>
+</head>
+<body>
+<div id="w">
+<canvas id="c" style="display:block"></canvas>
+<div id="hud"><span id="t"></span><span id="d"></span><span id="v"></span></div>
+<div id="note" hidden></div>
+<div style="position:absolute;left:12px;right:12px;bottom:8px;height:20px;border:2px solid #111;background:#0008;font-size:13px;text-align:center"><div id="tb" style="position:absolute;top:0;bottom:0;left:0;width:100%;background:#1ec8ff"></div><span style="position:relative;text-shadow:0 0 3px #000">Turbo</span></div>
+<div id="menu"><h1>Toprak Etap</h1><p id="msg">2,8 km’lik etabı en kısa sürede bitir. Araç kendi hızlanır. Sarı yardımcı pilot notunu izle: 1 en keskin, 5 en yumuşak viraj. Keskin virajdan önce fren yap, kayalardan kaç.</p><p>Klavye: ← → direksiyon, ↓ veya boşluk fren, ↑ veya Shift turbo</p><label>Motor hacmi <select id="cc" style="font:inherit;padding:8px"><option value="52,15">1.6 L (kolay)</option><option value="60,18" selected>2.0 L (dengeli)</option><option value="68,22">3.0 L (hızlı)</option></select></label><button id="go">Etabı başlat</button></div>
+</div>
+<div id="pad"><button data-k="l" aria-label="Sola">◀</button><button data-k="b">Fren</button><button data-k="t">Turbo</button><button data-k="r" aria-label="Sağa">▶</button></div>
+<script src="three.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),c=$('c'),SEG=4,HW=6,K={},T=THREE;
+let turbo=1,VMAX=60,ACC=18,road,pts,rocks,rivals,me,world,pos,x,v,time,kick,state='menu',last=0,best=null,END;
+try{best=+localStorage.getItem('etap3d')||null}catch(e){}
+const R=new T.WebGLRenderer({canvas:c,antialias:true});R.setPixelRatio(Math.min(2,devicePixelRatio));
+const scene=new T.Scene();scene.background=new T.Color('#8fc3e0');scene.fog=new T.Fog('#8fc3e0',90,300);
+const cam=new T.PerspectiveCamera(65,1,.5,400);
+const sun=new T.DirectionalLight('#fff',.7);sun.position.set(30,60,10);scene.add(sun,new T.HemisphereLight('#fff','#556b3a',.65));
+const M={},mat=col=>M[col]||(M[col]=new T.MeshLambertMaterial({color:col,flatShading:true,side:T.DoubleSide}));
+const BOX=new T.BoxGeometry(1,1,1),WHEEL=new T.CylinderGeometry(.45,.45,.4,12).rotateZ(Math.PI/2),
+  TREE=new T.ConeGeometry(2,6,7),TRUNK=new T.CylinderGeometry(.3,.3,1.5,6),ROCK=new T.DodecahedronGeometry(.9);
+function add(p,geo,col,px,py,pz){const m=new T.Mesh(geo,mat(col));m.position.set(px,py,pz);p.add(m);return m}
+function car(col){
+  const g=new T.Group(),b=(cl,w,h,d,y,z)=>add(g,BOX,cl,0,y,z).scale.set(w,h,d);
+  b(col,2,.6,3.8,.75,0);b(col,1.7,.6,1.8,1.35,-.2);b('#122033',1.72,.4,1.5,1.38,-.2);
+  b('#ffd21f',.35,.02,1.8,1.66,-.2);b('#111111',2,.12,.4,1.45,-1.8);b('#d7372b',1.6,.18,.05,.85,-1.91);
+  for(const wx of[-1,1])for(const wz of[-1.25,1.25])add(g,WHEEL,'#151515',wx,.45,wz);
+  return g;
+}
+function at(s,lat){
+  const i=Math.max(0,Math.min(pts.length-2,Math.floor(s/SEG))),t=s/SEG-i,a=pts[i],b=pts[i+1],h=a.h+(b.h-a.h)*t;
+  return{x:a.x+(b.x-a.x)*t-Math.cos(h)*lat,z:a.z+(b.z-a.z)*t+Math.sin(h)*lat,h};
+}
+function strip(l,r,y,color){
+  const p=[],cl=[],col=new T.Color();
+  for(let i=0;i<pts.length-1;i++){
+    const q=[at(i*SEG,l),at(i*SEG,r),at((i+1)*SEG,l),at((i+1)*SEG,r)];col.set(color(i));
+    for(const k of[0,1,2,1,3,2]){p.push(q[k].x,y,q[k].z);cl.push(col.r,col.g,col.b)}
+  }
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('color',new T.Float32BufferAttribute(cl,3));
+  world.add(new T.Mesh(g,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide})));
+}
+function build(){
+  if(world){scene.remove(world);world.traverse(o=>{if(o.material&&o.material.vertexColors){o.geometry.dispose();o.material.dispose()}})}
+  world=new T.Group();scene.add(world);road=[];rocks=[];
+  const sec=(n,k)=>{for(let i=0;i<n;i++)road.push(k*Math.min(1,i/8,(n-i)/8))};
+  sec(30,0);
+  while(road.length<660){sec(30+Math.random()*25|0,(Math.random()<.5?-1:1)*(1.5+Math.random()*4.5));sec(10+Math.random()*25|0,0)}
+  sec(60,0);END=(road.length-30)*SEG;
+  let px=0,pz=0,h=0;pts=road.map(k=>{const p={x:px,z:pz,h};h-=k*.007;px+=Math.sin(h)*SEG;pz+=Math.cos(h)*SEG;return p});
+  add(world,new T.PlaneGeometry(9000,9000).rotateX(-Math.PI/2),'#8a6a45',0,-.1,0);
+  for(let i=0;i<road.length;i+=7)for(const side of[-1,1]){
+    const q=at(i*SEG,side*(60+Math.random()*80)),r=22+Math.random()*25,h=25+Math.random()*45;
+    if(pts.some(p=>Math.hypot(p.x-q.x,p.z-q.z)<r+28))continue;
+    add(world,new T.ConeGeometry(r,h,7),Math.random()<.5?'#7a6250':'#8d7560',q.x,h/2-1,q.z);
+    if(h>52)add(world,new T.ConeGeometry(r*.3,h*.3,7),'#f2f2f2',q.x,h*.85-.8,q.z);
+  }
+  strip(-HW-.8,HW+.8,0,i=>(i>>1)%2?'#6e4f31':'#7a5937');
+  strip(-HW,HW,.02,i=>i*SEG>=END&&i*SEG<END+8?'#ffffff':(i>>2)%2?'#b58a5c':'#ab8154');
+  for(let i=0;i<road.length;i+=3)for(const side of[-1,1]){
+    const q=at(i*SEG,side*(11+Math.random()*14));add(world,TRUNK,'#4a3526',q.x,.7,q.z);add(world,TREE,'#1f4a35',q.x,4,q.z);
+  }
+  for(let i=50;i<END/SEG-10;i+=28+Math.random()*30|0){
+    const lat=Math.random()*1.4-.7,q=at(i*SEG,lat*HW);
+    rocks.push({p:i*SEG,x:lat,m:add(world,ROCK,'#55524e',q.x,.5,q.z)});
+  }
+  const mk=(col,p,lx,max)=>{const o={p,x:lx,home:lx,v:0,max,y:0,vy:0,m:car(col)};world.add(o.m);return o};
+  me=mk('#1557c0',24,0,0);
+  rivals=['#d7263d','#ff8c1a','#7b3fb5','#14a06f','#eeeeee'].map((col,i)=>mk(col,29+i*6,i%2?.5:-.5,39+i*2.5+Math.random()*2));
+  pos=24;turbo=1;x=v=kick=0;place3d();
+}
+function start(){[VMAX,ACC]=$('cc').value.split(',').map(Number);build();state='count';time=-3;$('menu').hidden=true}
+$('go').onclick=start;
+const map={ArrowLeft:'l',ArrowRight:'r',ArrowDown:'b',' ':'b',a:'l',d:'r',s:'b',ArrowUp:'t',w:'t',Shift:'t'};
+onkeydown=e=>{const k=map[e.key];if(k){K[k]=1;e.preventDefault()}};
+onkeyup=e=>{const k=map[e.key];if(k)K[k]=0};
+onblur=()=>{for(const k in K)K[k]=0};
+for(const b of document.querySelectorAll('#pad button')){
+  const set=on=>{K[b.dataset.k]=on;b.classList.toggle('on',on)};
+  b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);set(true)};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>set(false);
+}
+const fmt=s=>(s/60|0)+':'+(s%60).toFixed(2).padStart(5,'0'),place=()=>1+rivals.filter(o=>o.p>pos).length;
+const hop=o=>{o.vy=Math.max(0,o.vy-20*0);if(o.y<=0)o.vy=4};
+function fall(o,dt){o.vy-=22*dt;o.y+=o.vy*dt;if(o.y<0){o.y=0;o.vy=0}}
+function update(dt){
+  if(state==='count'){time+=dt;if(time>=0){state='run';time=0}return}
+  if(state!=='run')return;
+  time+=dt;
+  for(const o of rivals){
+    o.v+=(o.max*(1-Math.abs(road[o.p/SEG|0]||0)*.035)-o.v)*.45*dt;o.p=Math.min(o.p+o.v*dt,(road.length-2)*SEG);
+    o.x+=(o.home-o.x)*1.2*dt;fall(o,dt);
+    const rel=o.p-pos,side=x-o.x;
+    if(Math.abs(rel)<4&&Math.abs(side)<.36){
+      const d=side<0?-1:1;kick=d*1.1;o.x-=d*.8*dt;
+      if(me.y<=0){hop(me);hop(o);if(rel>0&&v>o.v){v=o.v*.92;o.v+=3}}
+    }
+  }
+  const boost=K.t&&turbo>0,off=Math.abs(x)>1.05,max=off?22:VMAX*(boost?1.3:1);
+  turbo=Math.max(0,Math.min(1,turbo+(boost?-.4:K.t?0:.08)*dt));
+  v=Math.max(0,v+(K.b?-45:v>max?-35:ACC*(boost?2:1)*(1-v/max*.6))*dt);
+  const s=v/60;
+  x+=(((K.r?1:0)-(K.l?1:0))*2.2*Math.min(1,v/18)-road[pos/SEG|0]*.5*s*s+kick)*dt;
+  x=Math.max(-1.8,Math.min(1.8,x));kick*=Math.exp(-5*dt);
+  pos+=v*dt;fall(me,dt);
+  for(const r of rocks)if(!r.hit&&Math.abs(r.p-pos)<2.5&&Math.abs(x-r.x)<.3){r.hit=1;v*=.35;hop(me);r.m.visible=false}
+  if(pos>=END){
+    state='menu';
+    const rec=!best||time<best;if(rec){best=time;try{localStorage.setItem('etap3d',time)}catch(e){}}
+    $('msg').textContent='Etap bitti, '+place()+'. oldun: '+fmt(time)+(rec?'. Yeni rekor!':'. Rekorun: '+fmt(best));
+    $('go').textContent='Yeni etap';$('menu').hidden=false;
+  }
+}
+function put(o,p,lx){const q=at(p,lx*HW);o.m.position.set(q.x,o.y,q.z);o.m.rotation.y=q.h}
+function place3d(){
+  me.p=pos;put(me,pos,x);me.m.rotation.y-=((K.r?1:0)-(K.l?1:0))*.12;
+  for(const o of rivals)put(o,o.p,o.x);
+  const e=at(pos-11,x*HW*.85),f=at(pos+12,x*HW*.6);
+  cam.position.set(e.x,5,e.z);cam.lookAt(f.x,1,f.z);
+}
+function hud(){
+  $('tb').style.width=turbo*100+'%';
+  $('t').textContent=fmt(Math.max(0,time||0));
+  $('d').textContent=place()+'/6 · '+(Math.max(0,END-pos)/1000).toFixed(2)+' km';
+  $('v').textContent=Math.round(v*3.6)+' km/sa';
+  const i=pos/SEG|0;let note='';
+  for(let j=i;j<i+40&&j<road.length;j++)if(Math.abs(road[j])>1){
+    let m=0,e=j;while(road[e]&&Math.sign(road[e])===Math.sign(road[j]))m=Math.max(m,Math.abs(road[e++]));
+    const gr=Math.max(1,Math.min(5,Math.round(7-m))),d=(j-i)*SEG;
+    note=(road[j]<0?'◀ Sol ':'Sağ ')+gr+(road[j]>0?' ▶':'')+(d>10?' · '+Math.round(d/10)*10+' m':'');break;
+  }
+  if(state==='count')note=Math.ceil(-time);
+  $('note').textContent=note;$('note').hidden=!note||state==='menu';
+}
+let W=0,H=0;
+function loop(t){
+  const dt=Math.min(.05,(t-last)/1000||0);last=t;update(dt);place3d();hud();
+  if(c.parentNode.clientWidth!==W||c.parentNode.clientHeight!==H){W=c.parentNode.clientWidth;H=c.parentNode.clientHeight;R.setSize(W,H,false);c.style.width=W+'px';c.style.height=H+'px';cam.aspect=W/H;cam.updateProjectionMatrix()}
+  R.render(scene,cam);requestAnimationFrame(loop);
+}
+time=0;build();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
